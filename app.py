@@ -10,6 +10,7 @@ from sklearn.linear_model import LinearRegression
 
 BASE_DIR = Path(__file__).resolve().parent
 IMG_DIR = BASE_DIR / "images"
+LOCAL_ERA5_PATH = BASE_DIR / "data" / "bangladesh_6locs_daily_era5_1981_2024.csv.gz"
 
 LOCATIONS = {
     "Dhaka (Original Study)": (23.8103, 90.4125),
@@ -28,37 +29,59 @@ st.set_page_config(
 
 st.title("🌦️ Rice Blast & Bacterial Leaf Blight Weather Risk in Bangladesh (1981–2030)")
 st.caption(
-    "44-Year ERA5 Climate Trend Analysis (Mann–Kendall + 2030 Forecast) & Live 7-Day Risk Monitor | "
+    "44-Year Climate Trend Analysis (NASA POWER 1981–2024 • Mann–Kendall + 2030 Forecast) & Live 7-Day Open-Meteo Risk Monitor | "
     "Abdullah Al Jubair (M.S. in Plant Pathology)"
 )
 
 
-@st.cache_data(ttl=86400)
-def fetch_daily_era5(lat: float, lon: float) -> pd.DataFrame:
-    url = "https://archive-api.open-meteo.com/v1/archive"
-    params = {
-        "latitude": lat,
-        "longitude": lon,
-        "start_date": "1981-01-01",
-        "end_date": "2024-12-31",
-        "daily": "temperature_2m_mean,relative_humidity_2m_mean,relative_humidity_2m_max,precipitation_sum",
-        "timezone": "Asia/Dhaka",
-    }
-    resp = requests.get(url, params=params, timeout=60)
-    resp.raise_for_status()
-    d = resp.json()["daily"]
-    df = pd.DataFrame(
-        {
-            "date": pd.to_datetime(d["time"]),
-            "temp_mean": d["temperature_2m_mean"],
-            "rh_mean": d["relative_humidity_2m_mean"],
-            "rh_max": d["relative_humidity_2m_max"],
-            "precip_mm": d["precipitation_sum"],
-        }
-    )
+@st.cache_data
+def load_all_local_era5() -> pd.DataFrame | None:
+    if not LOCAL_ERA5_PATH.exists():
+        return None
+    df = pd.read_csv(LOCAL_ERA5_PATH, parse_dates=["date"])
     df["year"] = df["date"].dt.year
     df["month"] = df["date"].dt.month
-    # Disease thresholds from README (IRRI 2025 & Pacific Pests / UC IPM)
+    df["blb_fav"] = (df["temp_mean"].between(25.0, 34.0)) & (df["rh_mean"] > 70.0)
+    df["blast_fav"] = (df["temp_mean"].between(24.0, 28.0)) & (df["rh_max"] >= 90.0)
+    return df
+
+
+@st.cache_data(ttl=86400)
+def fetch_daily_era5(location_name: str, lat: float, lon: float) -> pd.DataFrame:
+    local_df = load_all_local_era5()
+    if local_df is not None:
+        sub = local_df[local_df["location"] == location_name].copy()
+        if not sub.empty:
+            return sub
+
+    url = "https://archive-api.open-meteo.com/v1/archive"
+    frames = []
+    for start, end in [("1981-01-01", "2002-12-31"), ("2003-01-01", "2024-12-31")]:
+        params = {
+            "latitude": lat,
+            "longitude": lon,
+            "start_date": start,
+            "end_date": end,
+            "daily": "temperature_2m_mean,relative_humidity_2m_mean,relative_humidity_2m_max,precipitation_sum",
+            "timezone": "Asia/Dhaka",
+        }
+        resp = requests.get(url, params=params, timeout=90)
+        resp.raise_for_status()
+        d = resp.json()["daily"]
+        frames.append(
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(d["time"]),
+                    "temp_mean": d["temperature_2m_mean"],
+                    "rh_mean": d["relative_humidity_2m_mean"],
+                    "rh_max": d["relative_humidity_2m_max"],
+                    "precip_mm": d["precipitation_sum"],
+                }
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    df["year"] = df["date"].dt.year
+    df["month"] = df["date"].dt.month
     df["blb_fav"] = (df["temp_mean"].between(25.0, 34.0)) & (df["rh_mean"] > 70.0)
     df["blast_fav"] = (df["temp_mean"].between(24.0, 28.0)) & (df["rh_max"] >= 90.0)
     return df
@@ -106,7 +129,7 @@ tab1, tab2, tab3 = st.tabs(
 with tab1:
     try:
         with st.spinner(f"Loading 44 years of daily ERA5 weather for {loc_name}..."):
-            df = fetch_daily_era5(lat, lon)
+            df = fetch_daily_era5(loc_name, lat, lon)
     except Exception as exc:
         st.error(f"Could not fetch ERA5 data from Open-Meteo: {exc}")
         st.stop()
