@@ -1,3 +1,5 @@
+streamlit>=1.38.0
+plotly>=5.22.0
 pandas
 numpy
 matplotlib
@@ -5,4 +7,3 @@ seaborn
 scikit-learn
 pymannkendall
 requests
-notebook
